@@ -1,10 +1,11 @@
 package com.masterdocs.masterdocs.imagetopdf;
 
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
+import com.masterdocs.masterdocs.common.Downloads;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -21,21 +22,15 @@ public class ImageToPdfController {
     }
 
     @PostMapping("/convert")
-    public ResponseEntity<byte[]> convertToPdf(@RequestParam("files") List<MultipartFile> files) {
-        try {
-            if (files.isEmpty()) {
-                return ResponseEntity.badRequest().build();
-            }
+    public ResponseEntity<byte[]> convertToPdf(
+            @RequestParam("files") List<MultipartFile> files,
+            @RequestParam(value = "pageSize", defaultValue = "fit") String pageSize,
+            @RequestParam(value = "landscape", defaultValue = "false") boolean landscape,
+            @RequestParam(value = "margin", defaultValue = "0") float margin) throws IOException {
 
-            byte[] pdf = imageToPdfService.convertToPdf(files);
-            
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_PDF);
-            headers.setContentDispositionFormData("attachment", "images_to_pdf.pdf");
-            
-            return new ResponseEntity<>(pdf, headers, HttpStatus.OK);
-        } catch (IOException e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-        }
+        long originalSize = files == null ? 0
+                : files.stream().mapToLong(MultipartFile::getSize).sum();
+        byte[] pdf = imageToPdfService.convertToPdf(files, pageSize, landscape, margin);
+        return Downloads.withSizes(Downloads.pdf(pdf, "images_to_pdf.pdf"), originalSize, null);
     }
 }

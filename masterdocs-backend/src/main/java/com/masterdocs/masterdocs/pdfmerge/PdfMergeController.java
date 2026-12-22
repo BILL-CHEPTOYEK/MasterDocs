@@ -1,8 +1,6 @@
 package com.masterdocs.masterdocs.pdfmerge;
 
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
+import com.masterdocs.masterdocs.common.Downloads;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -24,15 +22,11 @@ public class PdfMergeController {
     }
 
     @PostMapping("/merge")
-    public ResponseEntity<byte[]> mergePdfs(@RequestParam("files") List<MultipartFile> files) {
-        try {
-            byte[] mergedPdf = pdfMergeService.mergePdfs(files);
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_PDF);
-            headers.setContentDispositionFormData("attachment", "merged.pdf");
-            return new ResponseEntity<>(mergedPdf, headers, HttpStatus.OK);
-        } catch (IOException e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-        }
+    public ResponseEntity<byte[]> mergePdfs(@RequestParam("files") List<MultipartFile> files)
+            throws IOException {
+        long originalSize = files == null ? 0
+                : files.stream().mapToLong(MultipartFile::getSize).sum();
+        byte[] mergedPdf = pdfMergeService.mergePdfs(files);
+        return Downloads.withSizes(Downloads.pdf(mergedPdf, "merged.pdf"), originalSize, null);
     }
 }

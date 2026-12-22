@@ -19,6 +19,17 @@ public class WebConfig implements WebMvcConfigurer {
                 )
                 .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
                 .allowedHeaders("*")
+                // allowedHeaders covers the request; a cross-origin caller cannot
+                // read any response header that is not named here. The UI falls
+                // back to blob.size when these are absent, so this is additive.
+                .exposedHeaders(
+                    "Content-Disposition",
+                    "X-Original-Size",
+                    "X-Result-Size",
+                    "X-Result-Note",
+                    "X-RateLimit-Limit",
+                    "X-RateLimit-Remaining"
+                )
                 .allowCredentials(true);
     }
 }
