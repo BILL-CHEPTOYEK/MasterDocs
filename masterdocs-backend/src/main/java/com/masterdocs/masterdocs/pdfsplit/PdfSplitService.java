@@ -1,5 +1,6 @@
 package com.masterdocs.masterdocs.pdfsplit;
 
+import com.masterdocs.masterdocs.common.PdfFiles;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -14,125 +15,106 @@ import java.util.zip.ZipOutputStream;
 public class PdfSplitService {
 
     /**
-     * Split PDF by page ranges
-     * @param file The PDF file to split
-     * @param ranges List of page ranges (e.g., "1-3", "5", "7-9")
-     * @return ZIP file containing split PDFs
+     * Split a PDF into one document per range, returned as a ZIP.
+     *
+     * Ranges are parsed and bounds-checked by {@link PdfFiles#parseRanges}; the
+     * previous inline parser only compared against the upper bound, so a lower
+     * bound of 0 reached {@code getPage(-1)} and crashed the request.
      */
-    public byte[] splitByRanges(MultipartFile file, List<String> ranges) throws IOException {
-        try (PDDocument document = PDDocument.load(file.getInputStream());
-             ByteArrayOutputStream baos = new ByteArrayOutputStream();
-             ZipOutputStream zos = new ZipOutputStream(baos)) {
+    public byte[] splitByRanges(MultipartFile file, String rangeExpression) throws IOException {
+        PdfFiles.requirePdf(file, "file");
+        PDDocument document = PdfFiles.load(file);
+        try {
+            List<int[]> ranges = PdfFiles.parseRanges(rangeExpression, document.getNumberOfPages());
+            PdfFiles.requireOutputBudget(ranges.size());
 
-            int totalPages = document.getNumberOfPages();
-
-            for (int i = 0; i < ranges.size(); i++) {
-                String range = ranges.get(i).trim();
-                int[] pageRange = parseRange(range, totalPages);
-                
-                if (pageRange[0] > totalPages || pageRange[1] > totalPages) {
-                    throw new IllegalArgumentException("Page range " + range + " exceeds document page count: " + totalPages);
-                }
-
-                try (PDDocument splitDoc = new PDDocument()) {
-                    for (int pageNum = pageRange[0]; pageNum <= pageRange[1]; pageNum++) {
-                        splitDoc.addPage(document.getPage(pageNum - 1));
-                    }
-
-                    ByteArrayOutputStream pdfBaos = new ByteArrayOutputStream();
-                    splitDoc.save(pdfBaos);
-
-                    String fileName = String.format("split_%d_pages_%d-%d.pdf", i + 1, pageRange[0], pageRange[1]);
-                    zos.putNextEntry(new ZipEntry(fileName));
-                    zos.write(pdfBaos.toByteArray());
-                    zos.closeEntry();
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+                for (int i = 0; i < ranges.size(); i++) {
+                    int[] range = ranges.get(i);
+                    byte[] part = extract(document, range[0], range[1]);
+                    String name = String.format("split_%d_pages_%d-%d.pdf", i + 1, range[0], range[1]);
+                    writeEntry(zos, name, part);
                 }
             }
-
-            zos.finish();
             return baos.toByteArray();
+        } finally {
+            PdfFiles.closeQuietly(document);
         }
     }
 
-    /**
-     * Split PDF into individual pages
-     * @param file The PDF file to split
-     * @return ZIP file containing individual page PDFs
-     */
+    /** Split into one PDF per page, returned as a ZIP. */
     public byte[] splitEveryPage(MultipartFile file) throws IOException {
-        try (PDDocument document = PDDocument.load(file.getInputStream());
-             ByteArrayOutputStream baos = new ByteArrayOutputStream();
-             ZipOutputStream zos = new ZipOutputStream(baos)) {
-
+        PdfFiles.requirePdf(file, "file");
+        PDDocument document = PdfFiles.load(file);
+        try {
             int totalPages = document.getNumberOfPages();
+            PdfFiles.requireOutputBudget(totalPages);
 
-            for (int i = 0; i < totalPages; i++) {
-                try (PDDocument singlePageDoc = new PDDocument()) {
-                    singlePageDoc.addPage(document.getPage(i));
-
-                    ByteArrayOutputStream pdfBaos = new ByteArrayOutputStream();
-                    singlePageDoc.save(pdfBaos);
-
-                    String fileName = String.format("page_%d.pdf", i + 1);
-                    zos.putNextEntry(new ZipEntry(fileName));
-                    zos.write(pdfBaos.toByteArray());
-                    zos.closeEntry();
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+                for (int page = 1; page <= totalPages; page++) {
+                    writeEntry(zos, String.format("page_%d.pdf", page),
+                            extract(document, page, page));
                 }
             }
-
-            zos.finish();
             return baos.toByteArray();
+        } finally {
+            PdfFiles.closeQuietly(document);
         }
     }
 
-    /**
-     * Extract specific pages from PDF
-     * @param file The PDF file
-     * @param pages List of page numbers to extract (1-indexed)
-     * @return Single PDF containing extracted pages
-     */
-    public byte[] extractPages(MultipartFile file, List<Integer> pages) throws IOException {
-        try (PDDocument document = PDDocument.load(file.getInputStream());
-             PDDocument extractedDoc = new PDDocument();
-             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+    /** Extract the listed pages, in the order given, into a single PDF. */
+    public byte[] extractPages(MultipartFile file, String pageExpression) throws IOException {
+        PdfFiles.requirePdf(file, "file");
+        PDDocument document = PdfFiles.load(file);
+        try {
+            List<Integer> pages = PdfFiles.parsePageList(pageExpression,
+                    document.getNumberOfPages());
 
-            int totalPages = document.getNumberOfPages();
-
-            for (Integer pageNum : pages) {
-                if (pageNum < 1 || pageNum > totalPages) {
-                    throw new IllegalArgumentException("Page number " + pageNum + " is out of range (1-" + totalPages + ")");
+            try (PDDocument extracted = new PDDocument();
+                 ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                for (Integer page : pages) {
+                    extracted.importPage(document.getPage(page - 1));
                 }
-                extractedDoc.addPage(document.getPage(pageNum - 1));
+                extracted.save(baos);
+                return baos.toByteArray();
             }
-
-            extractedDoc.save(baos);
-            return baos.toByteArray();
+        } finally {
+            PdfFiles.closeQuietly(document);
         }
     }
 
-    /**
-     * Get total page count of PDF
-     * @param file The PDF file
-     * @return Number of pages
-     */
     public int getPageCount(MultipartFile file) throws IOException {
-        try (PDDocument document = PDDocument.load(file.getInputStream())) {
+        PdfFiles.requirePdf(file, "file");
+        PDDocument document = PdfFiles.load(file);
+        try {
             return document.getNumberOfPages();
+        } finally {
+            PdfFiles.closeQuietly(document);
         }
     }
 
     /**
-     * Parse page range string (e.g., "1-3", "5") into start and end page numbers
+     * Copies pages into a fresh document with {@code importPage}, which performs
+     * a deep clone of the page and its resources. {@code addPage} only stored a
+     * reference into the source document's object graph, which produces bloated
+     * output and can break annotations that point at pages left behind.
      */
-    private int[] parseRange(String range, int totalPages) {
-        if (range.contains("-")) {
-            String[] parts = range.split("-");
-            int start = Integer.parseInt(parts[0].trim());
-            int end = Integer.parseInt(parts[1].trim());
-            return new int[]{start, end};
-        } else {
-            int page = Integer.parseInt(range.trim());
-            return new int[]{page, page};
+    private byte[] extract(PDDocument source, int startPage, int endPage) throws IOException {
+        try (PDDocument part = new PDDocument();
+             ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+            for (int page = startPage; page <= endPage; page++) {
+                part.importPage(source.getPage(page - 1));
+            }
+            part.save(baos);
+            return baos.toByteArray();
         }
+    }
+
+    private void writeEntry(ZipOutputStream zos, String name, byte[] body) throws IOException {
+        zos.putNextEntry(new ZipEntry(PdfFiles.sanitizeFilename(name)));
+        zos.write(body);
+        zos.closeEntry();
     }
 }

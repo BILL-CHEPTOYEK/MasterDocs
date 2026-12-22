@@ -1,16 +1,15 @@
 package com.masterdocs.masterdocs.pdfsplit;
 
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
+import com.masterdocs.masterdocs.common.Downloads;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
-import java.util.Arrays;
-import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/pdfsplit")
@@ -23,76 +22,46 @@ public class PdfSplitController {
     }
 
     @PostMapping("/split-by-ranges")
-    public ResponseEntity<byte[]> splitByRanges(
-            @RequestParam("file") MultipartFile file,
-            @RequestParam("ranges") String ranges) {
-        try {
-            // Parse ranges: "1-3,5,7-9" -> ["1-3", "5", "7-9"]
-            List<String> rangeList = Arrays.stream(ranges.split(","))
-                    .map(String::trim)
-                    .collect(Collectors.toList());
-
-            byte[] zipFile = pdfSplitService.splitByRanges(file, rangeList);
-            
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_OCTET_STREAM);
-            headers.setContentDispositionFormData("attachment", "split_pdfs.zip");
-            
-            return new ResponseEntity<>(zipFile, headers, HttpStatus.OK);
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().build();
-        } catch (IOException e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-        }
+    public ResponseEntity<byte[]> splitByRanges(@RequestParam("file") MultipartFile file,
+                                                @RequestParam("ranges") String ranges)
+            throws IOException {
+        byte[] zip = pdfSplitService.splitByRanges(file, ranges);
+        return Downloads.withSizes(Downloads.zip(zip, "split_pdfs.zip"), file.getSize(), null);
     }
 
     @PostMapping("/split-every-page")
-    public ResponseEntity<byte[]> splitEveryPage(@RequestParam("file") MultipartFile file) {
-        try {
-            byte[] zipFile = pdfSplitService.splitEveryPage(file);
-            
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_OCTET_STREAM);
-            headers.setContentDispositionFormData("attachment", "split_pages.zip");
-            
-            return new ResponseEntity<>(zipFile, headers, HttpStatus.OK);
-        } catch (IOException e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-        }
+    public ResponseEntity<byte[]> splitEveryPage(@RequestParam("file") MultipartFile file)
+            throws IOException {
+        byte[] zip = pdfSplitService.splitEveryPage(file);
+        return Downloads.withSizes(Downloads.zip(zip, "split_pages.zip"), file.getSize(), null);
     }
 
     @PostMapping("/extract-pages")
-    public ResponseEntity<byte[]> extractPages(
-            @RequestParam("file") MultipartFile file,
-            @RequestParam("pages") String pages) {
-        try {
-            // Parse pages: "1,3,5" -> [1, 3, 5]
-            List<Integer> pageList = Arrays.stream(pages.split(","))
-                    .map(String::trim)
-                    .map(Integer::parseInt)
-                    .collect(Collectors.toList());
-
-            byte[] extractedPdf = pdfSplitService.extractPages(file, pageList);
-            
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_PDF);
-            headers.setContentDispositionFormData("attachment", "extracted_pages.pdf");
-            
-            return new ResponseEntity<>(extractedPdf, headers, HttpStatus.OK);
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().build();
-        } catch (IOException e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-        }
+    public ResponseEntity<byte[]> extractPages(@RequestParam("file") MultipartFile file,
+                                               @RequestParam("pages") String pages)
+            throws IOException {
+        byte[] pdf = pdfSplitService.extractPages(file, pages);
+        return Downloads.withSizes(Downloads.pdf(pdf, "extracted_pages.pdf"),
+                file.getSize(), null);
     }
 
+    /**
+     * Returns a bare integer for backwards compatibility with the existing
+     * client, plus the same value under a key for new callers.
+     */
     @PostMapping("/page-count")
-    public ResponseEntity<Integer> getPageCount(@RequestParam("file") MultipartFile file) {
-        try {
-            int pageCount = pdfSplitService.getPageCount(file);
-            return ResponseEntity.ok(pageCount);
-        } catch (IOException e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-        }
+    public ResponseEntity<Integer> getPageCount(@RequestParam("file") MultipartFile file)
+            throws IOException {
+        return ResponseEntity.ok(pdfSplitService.getPageCount(file));
+    }
+
+    @PostMapping("/info")
+    public ResponseEntity<Map<String, Object>> getInfo(@RequestParam("file") MultipartFile file)
+            throws IOException {
+        int pageCount = pdfSplitService.getPageCount(file);
+        return ResponseEntity.ok(Map.of(
+                "pageCount", pageCount,
+                "sizeBytes", file.getSize(),
+                "maxPages", com.masterdocs.masterdocs.common.PdfFiles.MAX_PAGES));
     }
 }

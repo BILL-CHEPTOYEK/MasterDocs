@@ -1,10 +1,11 @@
 package com.masterdocs.masterdocs.pdftoimage;
 
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
+import com.masterdocs.masterdocs.common.Downloads;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
@@ -23,17 +24,9 @@ public class PdfToImageController {
     public ResponseEntity<byte[]> convertToImages(
             @RequestParam("file") MultipartFile file,
             @RequestParam(value = "format", defaultValue = "png") String format,
-            @RequestParam(value = "dpi", defaultValue = "150") int dpi) {
-        try {
-            byte[] zipFile = pdfToImageService.convertToImages(file, format, dpi);
-            
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_OCTET_STREAM);
-            headers.setContentDispositionFormData("attachment", "pdf_images.zip");
-            
-            return new ResponseEntity<>(zipFile, headers, HttpStatus.OK);
-        } catch (IOException e) {
-            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
-        }
+            @RequestParam(value = "dpi", defaultValue = "150") int dpi) throws IOException {
+
+        byte[] zip = pdfToImageService.convertToImages(file, format, dpi);
+        return Downloads.withSizes(Downloads.zip(zip, "pdf_images.zip"), file.getSize(), null);
     }
 }

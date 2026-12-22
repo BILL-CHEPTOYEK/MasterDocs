@@ -1,0 +1,579 @@
+openapi: 3.1.0
+info:
+  title: MasterDocs API
+  version: "1.1.0"
+  description: |
+    PDF tooling endpoints.
+
+    Every endpoint takes `multipart/form-data` and returns either the resulting
+    file as an attachment or a JSON body. Errors always use the `ApiError`
+    schema, so a client can distinguish a bad upload from a server fault.
+
+    Note that the web client performs merge, split, organize, watermark,
+    page-number, image-conversion and text-extraction work in the browser and
+    only calls these endpoints as a fallback. Compression and
+    encryption/decryption are server-only: they need image transcoding and PDF
+    encryption respectively, which the browser libraries cannot do.
+  license:
+    name: MIT
+    url: https://github.com/BILL-CHEPTOYEK/MasterDocs/blob/main/LICENSE
+
+servers:
+  - url: https://masterdocs.onrender.com
+    description: Production
+  - url: http://localhost:8080
+    description: Local
+
+tags:
+  - name: merge
+  - name: split
+  - name: organize
+  - name: compress
+  - name: convert
+  - name: security
+  - name: stamp
+  - name: extract
+  - name: meta
+
+components:
+  schemas:
+    ApiError:
+      type: object
+      required: [status, code, message, path, timestamp]
+      properties:
+        status:
+          type: integer
+          examples: [400]
+        code:
+          type: string
+          description: Stable, machine-readable cause.
+          examples: [INVALID_PAGE_RANGE]
+        message:
+          type: string
+          description: Safe to show the user verbatim.
+          examples: ["Pages are numbered from 1, so '0-5' is not valid."]
+        path:
+          type: string
+          examples: ["/api/pdfsplit/split-by-ranges"]
+        timestamp:
+          type: string
+          format: date-time
+
+  parameters:
+    PdfFile:
+      name: file
+      in: query
+      required: true
+      schema: { type: string, format: binary }
+
+  responses:
+    PdfDownload:
+      description: The resulting PDF.
+      headers:
+        X-Original-Size:
+          schema: { type: integer }
+          description: Size of the input, for before/after comparison.
+        X-Result-Size:
+          schema: { type: integer }
+        X-Result-Note:
+          schema: { type: string }
+          description: Human-readable remark, e.g. why nothing changed.
+      content:
+        application/pdf:
+          schema: { type: string, format: binary }
+
+    ZipDownload:
+      description: The resulting files, archived.
+      content:
+        application/zip:
+          schema: { type: string, format: binary }
+
+    BadRequest:
+      description: The request or the uploaded file was rejected.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ApiError" }
+
+    TooLarge:
+      description: Upload exceeds 20 MB, or the document exceeds 2000 pages.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ApiError" }
+
+    RateLimited:
+      description: More than 60 requests in a minute from one client.
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ApiError" }
+
+    ServerError:
+      description: Unexpected server fault.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ApiError" }
+
+  requestBodies:
+    SinglePdf:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            required: [file]
+            properties:
+              file: { type: string, format: binary }
+
+paths:
+  /api/health:
+    get:
+      tags: [meta]
+      summary: Health and advertised limits
+      responses:
+        "200":
+          description: Service status plus the limits the client should enforce.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, examples: [ok] }
+                  maxPages: { type: integer, examples: [2000] }
+                  maxOutputFiles: { type: integer, examples: [500] }
+                  maxUploadBytes: { type: integer, examples: [20971520] }
+                  tools:
+                    type: array
+                    items: { type: string }
+
+  /api/pdfmerge/merge:
+    post:
+      tags: [merge]
+      summary: Merge several PDFs into one
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [files]
+              properties:
+                files:
+                  type: array
+                  items: { type: string, format: binary }
+      responses:
+        "200": { $ref: "#/components/responses/PdfDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /api/pdfsplit/split-by-ranges:
+    post:
+      tags: [split]
+      summary: Split into one PDF per page range
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, ranges]
+              properties:
+                file: { type: string, format: binary }
+                ranges:
+                  type: string
+                  description: Comma-separated, 1-based, inclusive.
+                  examples: ["1-3, 5, 7-9"]
+      responses:
+        "200": { $ref: "#/components/responses/ZipDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "429": { $ref: "#/components/responses/RateLimited" }
+
+  /api/pdfsplit/split-every-page:
+    post:
+      tags: [split]
+      summary: Split into one PDF per page
+      requestBody: { $ref: "#/components/requestBodies/SinglePdf" }
+      responses:
+        "200": { $ref: "#/components/responses/ZipDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+
+  /api/pdfsplit/extract-pages:
+    post:
+      tags: [split]
+      summary: Extract the listed pages into one PDF
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, pages]
+              properties:
+                file: { type: string, format: binary }
+                pages:
+                  type: string
+                  description: Comma-separated page numbers; order is preserved.
+                  examples: ["5, 1, 3"]
+      responses:
+        "200": { $ref: "#/components/responses/PdfDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/pdfsplit/page-count:
+    post:
+      tags: [split]
+      summary: Page count
+      requestBody: { $ref: "#/components/requestBodies/SinglePdf" }
+      responses:
+        "200":
+          description: The number of pages.
+          content:
+            application/json:
+              schema: { type: integer, examples: [12] }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/pdfsplit/info:
+    post:
+      tags: [split]
+      summary: Page count, size and server limits
+      requestBody: { $ref: "#/components/requestBodies/SinglePdf" }
+      responses:
+        "200":
+          description: Document metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pageCount: { type: integer }
+                  sizeBytes: { type: integer }
+                  maxPages: { type: integer }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/pdfcompress/compress:
+    post:
+      tags: [compress]
+      summary: Reduce file size
+      description: |
+        `auto` recompresses embedded images and leaves text, links, bookmarks
+        and form fields intact. `rasterize` flattens each page to a bitmap,
+        which destroys selectable text — use it only for scans.
+
+        Either way the response is never larger than the input: if the result
+        would grow, the original is returned unchanged and `X-Result-Note`
+        explains why.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                quality:
+                  type: number
+                  format: float
+                  default: 0.7
+                  description: Clamped to 0.1–1.0.
+                mode:
+                  type: string
+                  enum: [auto, rasterize]
+                  default: auto
+      responses:
+        "200": { $ref: "#/components/responses/PdfDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+
+  /api/pdforganize/rotate:
+    post:
+      tags: [organize]
+      summary: Rotate pages
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                pages:
+                  type: string
+                  default: all
+                  description: Page list, or "all".
+                degrees:
+                  type: integer
+                  default: 90
+                  description: Multiple of 90, relative to the current angle.
+      responses:
+        "200": { $ref: "#/components/responses/PdfDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/pdforganize/delete-pages:
+    post:
+      tags: [organize]
+      summary: Remove pages
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, pages]
+              properties:
+                file: { type: string, format: binary }
+                pages: { type: string, examples: ["2, 4"] }
+      responses:
+        "200": { $ref: "#/components/responses/PdfDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/pdforganize/reorder-pages:
+    post:
+      tags: [organize]
+      summary: Reorder pages
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, order]
+              properties:
+                file: { type: string, format: binary }
+                order:
+                  type: string
+                  description: Every page exactly once, in the new order.
+                  examples: ["3,1,2"]
+      responses:
+        "200": { $ref: "#/components/responses/PdfDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/pdftoimage/convert:
+    post:
+      tags: [convert]
+      summary: Render pages to images
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                format:
+                  type: string
+                  enum: [png, jpg, jpeg]
+                  default: png
+                dpi:
+                  type: integer
+                  default: 150
+                  description: Clamped to 72–300.
+      responses:
+        "200": { $ref: "#/components/responses/ZipDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/imagetopdf/convert:
+    post:
+      tags: [convert]
+      summary: Build a PDF from images
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [files]
+              properties:
+                files:
+                  type: array
+                  items: { type: string, format: binary }
+                pageSize:
+                  type: string
+                  enum: [fit, a4, letter]
+                  default: fit
+                landscape: { type: boolean, default: false }
+                margin:
+                  type: number
+                  format: float
+                  default: 0
+                  description: Points; clamped to 0–144. Ignored for "fit".
+      responses:
+        "200": { $ref: "#/components/responses/PdfDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/pdfsecurity/protect:
+    post:
+      tags: [security]
+      summary: Encrypt a PDF with a password
+      description: AES-256. Accessibility extraction stays permitted regardless.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, password]
+              properties:
+                file: { type: string, format: binary }
+                password:
+                  type: string
+                  minLength: 4
+                  description: Required to open the document.
+                ownerPassword:
+                  type: string
+                  description: Grants full rights; defaults to `password`.
+                allowPrinting: { type: boolean, default: true }
+                allowCopying: { type: boolean, default: false }
+      responses:
+        "200": { $ref: "#/components/responses/PdfDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/pdfsecurity/unlock:
+    post:
+      tags: [security]
+      summary: Remove a password
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, password]
+              properties:
+                file: { type: string, format: binary }
+                password: { type: string }
+      responses:
+        "200": { $ref: "#/components/responses/PdfDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "422":
+          description: The password did not open the document.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ApiError" }
+
+  /api/pdfstamp/watermark:
+    post:
+      tags: [stamp]
+      summary: Stamp text across every page
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, text]
+              properties:
+                file: { type: string, format: binary }
+                text: { type: string, maxLength: 120 }
+                opacity:
+                  type: number
+                  format: float
+                  default: 0.3
+                  description: Clamped to 0.05–1.0.
+                fontSize:
+                  type: number
+                  format: float
+                  default: 48
+                  description: Clamped to 8–200.
+                rotation:
+                  type: number
+                  format: float
+                  default: 45
+      responses:
+        "200": { $ref: "#/components/responses/PdfDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/pdfstamp/page-numbers:
+    post:
+      tags: [stamp]
+      summary: Add page numbers
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                format:
+                  type: string
+                  default: "{n}"
+                  description: "Supports {n} and {total}."
+                  examples: ["Page {n} of {total}"]
+                position:
+                  type: string
+                  enum:
+                    [
+                      top-left,
+                      top-center,
+                      top-right,
+                      bottom-left,
+                      bottom-center,
+                      bottom-right,
+                    ]
+                  default: bottom-center
+                startAt: { type: integer, default: 1 }
+                fontSize:
+                  type: number
+                  format: float
+                  default: 11
+                  description: Clamped to 6–72.
+      responses:
+        "200": { $ref: "#/components/responses/PdfDownload" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/pdfextract/text:
+    post:
+      tags: [extract]
+      summary: Extract text as a .txt download
+      requestBody: { $ref: "#/components/requestBodies/SinglePdf" }
+      responses:
+        "200":
+          description: The extracted text.
+          content:
+            text/plain:
+              schema: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/pdfextract/docx:
+    post:
+      tags: [extract]
+      summary: Extract text as a Word document
+      requestBody: { $ref: "#/components/requestBodies/SinglePdf" }
+      responses:
+        "200":
+          description: A .docx containing the extracted text, one section per page.
+          content:
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema: { type: string, format: binary }
+        "400": { $ref: "#/components/responses/BadRequest" }
+
+  /api/pdfextract/preview:
+    post:
+      tags: [extract]
+      summary: Extract text as JSON, without downloading
+      requestBody: { $ref: "#/components/requestBodies/SinglePdf" }
+      responses:
+        "200":
+          description: Per-page text plus a hint about whether OCR is needed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pageCount: { type: integer }
+                  characterCount: { type: integer }
+                  likelyScanned:
+                    type: boolean
+                    description: True when no page has meaningful embedded text.
+                  pages:
+                    type: array
+                    items: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }

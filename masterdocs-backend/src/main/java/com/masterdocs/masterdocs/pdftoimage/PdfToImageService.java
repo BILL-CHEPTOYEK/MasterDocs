@@ -1,5 +1,7 @@
 package com.masterdocs.masterdocs.pdftoimage;
 
+import com.masterdocs.masterdocs.common.ApiException;
+import com.masterdocs.masterdocs.common.PdfFiles;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.rendering.ImageType;
 import org.apache.pdfbox.rendering.PDFRenderer;
@@ -17,37 +19,46 @@ import java.util.zip.ZipOutputStream;
 public class PdfToImageService {
 
     /**
-     * Convert PDF pages to images
-     * @param file The PDF file
-     * @param format Image format (png, jpg)
-     * @param dpi Resolution (default 150)
-     * @return ZIP file containing images
+     * Render each page to an image and return them as a ZIP.
+     *
+     * @param format png or jpg — whitelisted, because it reaches both ImageIO
+     *               and the generated ZIP entry names
+     * @param dpi    clamped to 72..300
      */
     public byte[] convertToImages(MultipartFile file, String format, int dpi) throws IOException {
-        if (dpi < 72) dpi = 72;
-        if (dpi > 300) dpi = 300;
+        PdfFiles.requirePdf(file, "file");
+        String safeFormat = PdfFiles.requireImageFormat(format);
+        int safeDpi = Math.min(300, Math.max(72, dpi));
 
-        try (PDDocument document = PDDocument.load(file.getInputStream());
-             ByteArrayOutputStream baos = new ByteArrayOutputStream();
-             ZipOutputStream zos = new ZipOutputStream(baos)) {
+        PDDocument document = PdfFiles.load(file);
+        try {
+            int totalPages = document.getNumberOfPages();
+            PdfFiles.requireOutputBudget(totalPages);
 
             PDFRenderer renderer = new PDFRenderer(document);
-            int totalPages = document.getNumberOfPages();
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
 
-            for (int i = 0; i < totalPages; i++) {
-                BufferedImage image = renderer.renderImageWithDPI(i, dpi, ImageType.RGB);
-                
-                ByteArrayOutputStream imageBaos = new ByteArrayOutputStream();
-                ImageIO.write(image, format, imageBaos);
-                
-                String fileName = String.format("page_%d.%s", i + 1, format);
-                zos.putNextEntry(new ZipEntry(fileName));
-                zos.write(imageBaos.toByteArray());
-                zos.closeEntry();
+            try (ZipOutputStream zos = new ZipOutputStream(baos)) {
+                for (int i = 0; i < totalPages; i++) {
+                    BufferedImage image = renderer.renderImageWithDPI(i, safeDpi, ImageType.RGB);
+
+                    ByteArrayOutputStream imageBytes = new ByteArrayOutputStream();
+                    // The return value matters: ImageIO reports an unavailable
+                    // writer by returning false, which previously produced a ZIP
+                    // full of empty entries served as 200 OK.
+                    if (!ImageIO.write(image, safeFormat, imageBytes)) {
+                        throw ApiException.unprocessable("ENCODER_UNAVAILABLE",
+                                "No encoder is available for format '" + safeFormat + "'.");
+                    }
+
+                    zos.putNextEntry(new ZipEntry(String.format("page_%d.%s", i + 1, safeFormat)));
+                    zos.write(imageBytes.toByteArray());
+                    zos.closeEntry();
+                }
             }
-
-            zos.finish();
             return baos.toByteArray();
+        } finally {
+            PdfFiles.closeQuietly(document);
         }
     }
 }
